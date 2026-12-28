@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.88.0 (MSRV)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           toolchain: 1.88.0
 
@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.98.1 (nir-rs MSRV)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           toolchain: 1.98.1
           components: clippy
@@ -128,7 +128,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.99.0 (dev pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           components: rustfmt
           toolchain: 1.99.0
@@ -171,7 +171,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.99.0 (dev pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           components: clippy
           toolchain: 1.99.0
@@ -207,7 +207,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.99.0 (dev pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           components: clippy
           toolchain: 1.99.0
@@ -278,7 +278,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust nightly
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           toolchain: nightly
 
