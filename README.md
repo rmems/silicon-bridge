@@ -164,9 +164,10 @@ Optional UART I/O:
 silicon-bridge = { git = "https://github.com/rmems/silicon-bridge", features = ["uart"] }
 ```
 
-The default feature set does not depend on `nir-rs`. The `nir` feature pins
-`nir-rs = 0.4.5`, which declares `rust-version = "1.98.1"`, so `nir` and
-`nir-io` need Rust 1.98.1 or newer.
+The default build does not compile `nir-rs`. This checkout pins a
+[patched NIR revision](https://github.com/Limen-Neural/nir-rs/pull/83)
+for `nir` and `nir-io`. Use `silicon_bridge::nir` for matching graph types.
+The supported Rust floor for those features remains 1.98.1.
 
 `[package].rust-version` is **`1.88.0`**: the **MSRV** (minimum supported
 Rust version) for default features and `uart`, unchanged from 0.3.0. Edition
@@ -561,8 +562,8 @@ to `main` and every pull request. No secrets are required.
 
 | Job | Runner | What it runs |
 |-----|--------|--------------|
-| `msrv (1.88.0, ubuntu-latest)` | Linux | pinned Rust **1.88.0** (`[package].rust-version`): `cargo check --all-targets` and `cargo test`, then the same with `--features uart` (installs `libudev-dev`). The `nir` feature is excluded because `nir-rs` needs 1.98.1 |
-| `msrv-nir (1.98.1, ubuntu-latest)` | Linux | pinned Rust **1.98.1** (`nir-rs` `rust-version`): `cargo check --all-targets --features nir` and `cargo test --features nir` (no native HDF5, so `nir-io` stays on the 1.99.0 dev lane) |
+| `msrv (1.88.0, ubuntu-latest)` | Linux | pinned Rust **1.88.0** (`[package].rust-version`): `cargo check --all-targets` and `cargo test`, then the same with `--features uart` (installs `libudev-dev`) |
+| `msrv-nir (1.98.1, ubuntu-latest)` | Linux | pinned Rust **1.98.1**: `cargo check --all-targets --features nir` and `cargo test --features nir` (no native HDF5, so `nir-io` stays on the 1.99.0 dev lane) |
 | `fmt (ubuntu-latest)` | Linux | `cargo fmt --check` (once — formatting is OS-independent) |
 | `test (ubuntu-latest)` | Linux | `cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test` |
 | `test (macos-latest)` | macOS | same as above |

@@ -4,9 +4,7 @@ version = "0.4.0"
 authors = ["Raul Cardenas Montoya <montoyaraul34@gmail.com>"]
 edition = "2024"
 # Floor for default features and `uart`: edition 2024 plus `if`/`let` chains
-# need 1.88.0. The optional `nir` / `nir-io` features pull in `nir-rs`, whose
-# own `rust-version` is 1.98.1; Cargo reports that floor when those features
-# are enabled. CI enforces both floors (`msrv` and `msrv-nir` jobs).
+# need 1.88.0. CI separately checks the supported NIR floor of 1.98.1.
 rust-version = "1.88.0"
 license = "MIT OR Apache-2.0"
 description = "Deploy spiking neural networks to FPGAs: Q8.8 fixed-point export, optional UART spike I/O, and Vivado timing-report parsing for CI gating"
@@ -79,7 +77,10 @@ jiff = { version = "1.1", default-features = false, features = ["std"] }
 # `.mem` bytes, so sha2 is a runtime dependency, not test-only.
 sha2 = "0.11"
 serialport = { version = "4.3", optional = true }
-nir-rs = { version = "=0.4.5", optional = true, default-features = false }
+# RUSTSEC-2026-0719: published nir-rs 0.4.5 requires hdf5-metno 0.14.x.
+# Do not let packaging fall back to it. Restore a registry pin after
+# Limen-Neural/nir-rs#83 ships in a release.
+nir-rs = { git = "https://github.com/Limen-Neural/nir-rs", rev = "3d8781d2c96eedff4ae5f35ce4c174a1d8a4b913", optional = true, default-features = false }
 
 [features]
 default = []

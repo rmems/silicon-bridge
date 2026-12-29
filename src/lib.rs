@@ -49,7 +49,7 @@
 //!
 //! MSRV is `1.88.0` (`[package].rust-version`, unchanged from 0.3.0) for
 //! default features and `uart`. The optional `nir` / `nir-io` features need
-//! Rust 1.98.1, the floor declared by `nir-rs`. CI enforces both floors, pins
+//! Rust 1.98.1 for supported builds. CI enforces both floors, pins
 //! the 1.99.0 dev toolchain via `rust-toolchain.toml`, and keeps fuzz on
 //! nightly. See the crate README and `docs/release-readiness.md` for the
 //! release checklist.
