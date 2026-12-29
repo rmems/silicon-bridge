@@ -35,7 +35,9 @@ impl Capture {
             .trim()
             .parse()
             .map_err(|_| "DUMP_FULL_INTERVAL must be a positive integer")?;
-        let session = format!("{}-{}", jiff::Timestamp::now(), std::process::id());
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| "could not generate a capture session ID")?;
+        let session = format!("{:032x}", u128::from_be_bytes(nonce));
         Ok(Self { interval, session })
     }
 }
