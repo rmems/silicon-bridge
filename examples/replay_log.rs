@@ -23,7 +23,10 @@
 //! default 1). An unparseable `SILICON_BRIDGE_BAUD`, `TICK_MS`, or
 //! `REPLAY_LOOPS` is an error, not a silent fallback to the default.
 //!
-//! Input handling: blank lines and `poll_fail` / `exchange_error` event
+//! With EXPERIMENT_CONFIG, replay requires a new output log and accepts
+//! contiguous JSONL samples or the HDL inputs.mem fixture. See examples/README.md.
+//!
+//! Default input handling: blank lines and `poll_fail` / `exchange_error` event
 //! lines are skipped; any other line that fails to parse as a sample
 //! (a truncated or malformed record) aborts the run before the serial
 //! port opens. Captures written before the live loop logged `gain` are
@@ -55,6 +58,8 @@
 //! replies. Errors are event rows without a response.
 
 #[cfg(feature = "uart")]
+mod experiment_io;
+#[cfg(feature = "uart")]
 mod response_log;
 #[cfg(feature = "uart")]
 use response_log::{Capture, as_sent, write_event, write_sample};
@@ -83,6 +88,7 @@ fn main() {
 #[cfg(feature = "uart")]
 struct ReplaySample {
     stim: [f32; 5],
+    words: Option<[i16; 16]>,
     gain: Option<f32>,
     legacy: bool,
 }
@@ -135,6 +141,7 @@ fn parse_stim_line(line: &str) -> Option<ReplaySample> {
     }
     Some(ReplaySample {
         stim,
+        words: None,
         gain: parse_gain_field(line),
         legacy: find_key(line, "\"gain\":").is_none(),
     })
@@ -179,11 +186,11 @@ fn replay_line(
     let gain = gain.map_or_else(|| "null".to_string(), |g| format!("{g}"));
     format!(
         "{{\"tick\":{tick},\"pass\":{pass},\"stim\":[{},{},{},{},{}],\"gain\":{gain},\"spikes\":{n_spikes},\"pot_min\":{pot_min:.4},\"pot_max\":{pot_max:.4}}}",
-        as_sent(stimuli.first().copied().unwrap_or(0.0)),
-        as_sent(stimuli.get(1).copied().unwrap_or(0.0)),
-        as_sent(stimuli.get(2).copied().unwrap_or(0.0)),
-        as_sent(stimuli.get(3).copied().unwrap_or(0.0)),
-        as_sent(stimuli.get(4).copied().unwrap_or(0.0)),
+        stimuli.first().copied().unwrap_or(0.0),
+        stimuli.get(1).copied().unwrap_or(0.0),
+        stimuli.get(2).copied().unwrap_or(0.0),
+        stimuli.get(3).copied().unwrap_or(0.0),
+        stimuli.get(4).copied().unwrap_or(0.0),
     )
 }
 
@@ -203,17 +210,100 @@ fn resolved_path(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// HDL supervisor fixture, sixteen big-endian Q8.8 words per request.
+#[cfg(feature = "uart")]
+fn load_mem(input: impl std::io::BufRead) -> Result<Vec<ReplaySample>, String> {
+    let mut samples = Vec::new();
+    let mut lanes = [0i16; 16];
+    let mut next = 0;
+    for (line, row) in input.lines().enumerate() {
+        let row = row.map_err(|e| e.to_string())?;
+        for word in row.split("//").next().unwrap().split_whitespace() {
+            let invalid = || format!("invalid Q8.8 word at line {}", line + 1);
+            if word.len() != 4 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            let raw = u16::from_str_radix(word, 16).map_err(|_| invalid())? as i16;
+            lanes[next] = raw;
+            next += 1;
+            if next == 16 {
+                samples.push(ReplaySample {
+                    stim: std::array::from_fn(|i| silicon_bridge::q88_signed_to_f32(lanes[i])),
+                    words: Some(lanes),
+                    gain: None,
+                    legacy: false,
+                });
+                next = 0;
+            }
+        }
+    }
+    if next != 0 {
+        return Err(format!("truncated frame at exchange {}", samples.len()));
+    }
+    Ok(samples)
+}
+
 /// Read replay samples and count skipped gaps before opening the serial port.
 #[cfg(feature = "uart")]
 fn load_samples(
     input: impl std::io::BufRead,
     input_path: &str,
+    strict: bool,
 ) -> Result<(Vec<ReplaySample>, u64), String> {
     let mut samples: Vec<ReplaySample> = Vec::new();
     let mut skipped: u64 = 0;
     for (idx, line) in input.lines().enumerate() {
         let lineno = idx + 1;
         let l = line.map_err(|e| format!("read error in {input_path}:{lineno}: {e}"))?;
+        if strict {
+            #[derive(serde::Deserialize)]
+            struct Row {
+                tick: u64,
+                stim: [f32; 5],
+                gain: Option<f32>,
+                sent: Option<[f32; 16]>,
+                event: Option<String>,
+            }
+            let row: Row = serde_json::from_str(&l).map_err(|e| {
+                format!("missing or malformed sample at {input_path}:{lineno}: {e}")
+            })?;
+            if row.event.is_some() {
+                return Err(format!("unexpected event at {input_path}:{lineno}"));
+            }
+            let expected = lineno as u64;
+            if row.tick != expected {
+                let kind = if row.tick > expected {
+                    "missing"
+                } else if expected > 1 && row.tick == expected - 1 {
+                    "duplicate"
+                } else {
+                    "out-of-order"
+                };
+                return Err(format!(
+                    "{kind} host sample: expected {expected}, got {}",
+                    row.tick
+                ));
+            }
+            let mut words = None;
+            if let Some(sent) = row.sent {
+                if sent[..5] != row.stim
+                    || sent.iter().any(|&v| {
+                        silicon_bridge::q88_signed_to_f32(silicon_bridge::encode_q88_signed_full(v))
+                            != v
+                    })
+                {
+                    return Err(format!("inconsistent sent lanes at {input_path}:{lineno}"));
+                }
+                words = Some(sent.map(silicon_bridge::encode_q88_signed_full));
+            }
+            samples.push(ReplaySample {
+                stim: row.stim,
+                words,
+                gain: row.gain,
+                legacy: false,
+            });
+            continue;
+        }
         if l.trim().is_empty() || is_event_line(&l) {
             skipped += 1;
             continue;
@@ -317,7 +407,14 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let (samples, skipped) = match load_samples(input, &input_path) {
+    let strict = std::env::var_os("EXPERIMENT_CONFIG").is_some();
+    let manual = strict && input_path.ends_with(".mem");
+    let loaded = if manual {
+        load_mem(input).map(|samples| (samples, 0))
+    } else {
+        load_samples(input, &input_path, strict)
+    };
+    let (samples, skipped) = match loaded {
         Ok(result) => result,
         Err(error) => {
             eprintln!("==> {error}");
@@ -343,6 +440,16 @@ fn run() -> i32 {
         samples.len()
     );
 
+    let mut experiment = match experiment_io::Capture::from_env(
+        Some((samples.len() as u64).saturating_mul(loops)),
+        &log_path,
+    ) {
+        Ok(capture) => capture,
+        Err(e) => {
+            eprintln!("==> invalid experiment: {e}");
+            return 2;
+        }
+    };
     let mut bridge = match FpgaBridge::builder(&port).baud_rate(baud).open() {
         Ok(b) => b,
         Err(e) => {
@@ -357,6 +464,7 @@ fn run() -> i32 {
 
     let mut log = match std::fs::OpenOptions::new()
         .create(true)
+        .create_new(experiment.is_some())
         .truncate(true)
         .write(true)
         .open(&log_path)
@@ -385,8 +493,25 @@ fn run() -> i32 {
             let mut stimuli = vec![0.0_f32; layout.input_channels()];
             stimuli[..5].copy_from_slice(&sample.stim);
 
-            match bridge.exchange(&layout, &stimuli) {
-                Ok(resp) => {
+            if manual {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+
+            let exchange = if let Some(words) = sample.words {
+                stimuli.copy_from_slice(&words.map(silicon_bridge::q88_signed_to_f32));
+                bridge.exchange_words_v3(&words)
+            } else {
+                stimuli.iter_mut().for_each(|v| *v = as_sent(*v));
+                bridge.exchange_captured(&layout, &stimuli)
+            };
+            match exchange {
+                Ok((frames, resp)) => {
+                    if let Some(run) = &mut experiment
+                        && let Err(e) = run.record(frames)
+                    {
+                        eprintln!("==> experiment failed at tick {tick}: {e}");
+                        return 1;
+                    }
                     delivered += 1;
                     let (n_spikes, pot_min, pot_max) = response_log::summary(&resp);
                     let line = replay_line(
@@ -445,10 +570,16 @@ fn run() -> i32 {
             }
 
             let elapsed = start.elapsed();
-            if elapsed < Duration::from_millis(tick_ms) {
+            if !manual && elapsed < Duration::from_millis(tick_ms) {
                 std::thread::sleep(Duration::from_millis(tick_ms) - elapsed);
             }
         }
+    }
+    if let Some(run) = experiment
+        && let Err(e) = run.save()
+    {
+        eprintln!("==> experiment failed: {e}");
+        return 1;
     }
     eprintln!("==> replay complete: {delivered} delivered, {tick} ticks over {loops} pass(es)");
     if delivered == 0 {
@@ -461,6 +592,36 @@ fn run() -> i32 {
 #[cfg(all(test, feature = "uart"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_fixture_requires_exact_complete_frames() {
+        let input = format!("// lanes\n7FFF\n{}FF00\n", "0000\n".repeat(14));
+        let samples = load_mem(input.as_bytes()).unwrap();
+        assert_eq!(samples[0].words.unwrap()[15], -256);
+        assert_eq!(samples[0].words.unwrap()[0], i16::MAX);
+        for bad in ["0100", "ZZZZ", "12345", "00"] {
+            assert!(load_mem(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn strict_replay_preserves_all_lanes_and_rejects_the_first_gap() {
+        let line = r#"{"tick":1,"stim":[0,0,0,0,0],"sent":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]}"#;
+        let (samples, _) = load_samples(line.as_bytes(), "fixture", true).unwrap();
+        assert_eq!(samples[0].words.unwrap()[15], 256);
+        for (tick, expected) in [(3, "missing"), (1, "duplicate"), (0, "out-of-order")] {
+            let text = format!(
+                "{line}\n{}\ninvalid",
+                line.replacen(":1", &format!(":{tick}"), 1)
+            );
+            assert!(
+                load_samples(text.as_bytes(), "fixture", true)
+                    .err()
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
+    }
 
     #[test]
     fn full_replay_rows_round_trip_without_replaying_error_events() {
@@ -486,7 +647,7 @@ mod tests {
         assert_eq!(row["resp"]["potentials"].as_array().unwrap().len(), 16);
         assert!(is_event_line(rows.next().unwrap()));
         assert!(rows.next().is_none());
-        let (samples, skipped) = load_samples(log.as_slice(), "synthetic.jsonl").unwrap();
+        let (samples, skipped) = load_samples(log.as_slice(), "synthetic.jsonl", false).unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].stim, stimuli[..5]);
         assert_eq!(skipped, 1);

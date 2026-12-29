@@ -18,6 +18,9 @@ pub(super) struct Capture {
 
 impl Capture {
     pub(super) fn from_env() -> Result<Option<Self>, &'static str> {
+        if std::env::var_os("EXPERIMENT_CONFIG").is_some() {
+            return Self::new(None).map(Some);
+        }
         if std::env::var("DUMP_FULL").as_deref() != Ok("1") {
             return Ok(None);
         }
@@ -60,7 +63,7 @@ pub(super) fn summary(response: &StimulusResponse) -> (usize, f32, f32) {
     (spikes, min, max)
 }
 
-/// Keep the original compact line byte-for-byte when capture is disabled.
+/// Exact wire values, including full-range manual HDL fixtures.
 pub(super) fn write_sample(
     log: &mut impl Write,
     capture: Option<&Capture>,
@@ -77,10 +80,7 @@ pub(super) fn write_sample(
     let prefix = line.strip_suffix('}').expect("sample object");
     write!(log, "{prefix},\"session\":\"{}\"", capture.session)?;
     if tick.is_multiple_of(capture.interval.get()) {
-        let sent: Vec<_> = stimuli
-            .iter()
-            .map(|&value| f64::from(as_sent(value)))
-            .collect();
+        let sent: Vec<_> = stimuli.iter().map(|&value| f64::from(value)).collect();
         let potentials: Vec<_> = response.potentials.iter().copied().map(f64::from).collect();
         write!(log, ",\"sent\":")?;
         serde_json::to_writer(&mut *log, &sent)?;

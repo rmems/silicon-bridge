@@ -184,6 +184,7 @@
 #![deny(missing_docs)]
 
 mod aer_route;
+pub mod experiment;
 mod fpga_codec;
 mod fpga_codec_v4;
 mod fpga_export;

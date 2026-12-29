@@ -843,12 +843,50 @@ impl FpgaBridge {
         layout: &DenseQ88Layout,
         stimuli: &[f32],
     ) -> Result<StimulusResponse, ExchangeError> {
+        self.exchange_captured(layout, stimuli)
+            .map(|(_, reply)| reply)
+    }
+
+    /// As [`Self::exchange`], retaining both actual wire frames from the same
+    /// transaction. A successful fixed-length read does not prove alignment.
+    pub fn exchange_captured(
+        &mut self,
+        layout: &DenseQ88Layout,
+        stimuli: &[f32],
+    ) -> Result<(crate::experiment::Frames, StimulusResponse), ExchangeError> {
         self.ensure_ready()?;
         let tx = encode_stimuli(layout, stimuli)?;
+        self.exchange_frames(layout, tx)
+    }
+
+    /// Send an exact 16-word HDL fixture, including words outside the
+    /// floating-point stimulus clamp. Does not issue reset or step commands.
+    pub fn exchange_words_v3(
+        &mut self,
+        words: &[i16; 16],
+    ) -> Result<(crate::experiment::Frames, StimulusResponse), ExchangeError> {
+        self.ensure_ready()?;
+        let mut tx = vec![crate::DENSE_Q88_SYNC];
+        tx.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+        self.exchange_frames(&DenseQ88Layout::silicon_bridge_v3(), tx)
+    }
+
+    fn exchange_frames(
+        &mut self,
+        layout: &DenseQ88Layout,
+        tx: Vec<u8>,
+    ) -> Result<(crate::experiment::Frames, StimulusResponse), ExchangeError> {
         let rx_len = layout.rx_len()?;
         self.write_frame(&tx)?;
         let rx = self.read_frame(rx_len)?;
-        decode_response(layout, &rx).map_err(ExchangeError::from)
+        let reply = decode_response(layout, &rx)?;
+        Ok((
+            crate::experiment::Frames {
+                request: tx,
+                response: rx,
+            },
+            reply,
+        ))
     }
 
     /// Opt in to [`Self::exchange_v4`].
@@ -1750,6 +1788,31 @@ mod tests {
 
     fn v3_zero_reply() -> Vec<u8> {
         vec![0u8; SILICON_BRIDGE_V3_RX_LEN]
+    }
+
+    #[test]
+    fn captured_exchange_preserves_raw_frames_and_stops_on_timeout() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut mock = MockPort::scripted(Arc::clone(&writes));
+        let mut rx = v3_zero_reply();
+        rx[0] = 0x80;
+        rx[35] = 0x55;
+        mock.read_chunks.push_back(Ok(rx.clone()));
+        mock.read_chunks.push_back(Ok(rx.clone()));
+        mock.read_chunks
+            .push_back(Err(io::ErrorKind::TimedOut.into()));
+        let mut bridge = FpgaBridge::from_port(Box::new(mock));
+        let layout = DenseQ88Layout::silicon_bridge_v3();
+        let (wire, reply) = bridge.exchange_captured(&layout, &[1.; 16]).unwrap();
+        assert_eq!(wire.request, writes.lock().unwrap()[0]);
+        assert_eq!(wire.response, rx);
+        assert_eq!(reply.switches, Some(0x55));
+        let (wire, _) = bridge.exchange_words_v3(&[i16::MAX; 16]).unwrap();
+        assert_eq!(&wire.request[..3], &[0xaa, 0x7f, 0xff]);
+        assert!(matches!(bridge.exchange_captured(&layout, &[0.;16]),
+            Err(ExchangeError::Read { source }) if source.kind() == io::ErrorKind::TimedOut));
+        assert!(bridge.needs_recovery());
+        assert_eq!(writes.lock().unwrap().len(), 3);
     }
 
     #[test]
