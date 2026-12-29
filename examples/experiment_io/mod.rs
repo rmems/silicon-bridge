@@ -4,9 +4,9 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use silicon_bridge::experiment::{Frames, Plan, Protocol, Provenance, Runner, Sample};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Error, ErrorKind::InvalidInput, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Deserialize)]
@@ -34,12 +34,24 @@ fn digest(path: PathBuf) -> io::Result<String> {
         .collect())
 }
 
-/// A bounded serial capture. The file is reserved before the first stimulus.
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::new(InvalidInput, "missing file name"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(name))
+}
+
+/// Publish the trace only after every frame and the complete JSON are written.
 pub(super) struct Capture {
     pub(super) runner: Runner,
     provenance: Provenance,
     start: Instant,
-    output: File,
+    output: PathBuf,
+    staging: tempfile::NamedTempFile,
 }
 
 impl Capture {
@@ -84,17 +96,28 @@ impl Capture {
             bitstream_sha256: digest(config.bitstream)?,
             revision: config.revision,
         };
-        let output = File::create_new(&config.output)?;
-        if fs::canonicalize(log).ok() == Some(fs::canonicalize(&config.output)?) {
+        let output = destination(&config.output)?;
+        let log = destination(Path::new(log))?;
+        if output == log
+            || (cfg!(windows) && output.as_os_str().eq_ignore_ascii_case(log.as_os_str()))
+        {
             return Err(Error::new(
                 InvalidInput,
                 "experiment output aliases LIVE_LOG",
             ));
         }
+        if output.try_exists()? || log.try_exists()? {
+            return Err(Error::new(
+                io::ErrorKind::AlreadyExists,
+                "experiment requires fresh trace and log paths",
+            ));
+        }
+        let staging = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
         Ok(Self {
             runner,
             provenance,
             output,
+            staging,
             start: Instant::now(),
         })
     }
@@ -110,8 +133,10 @@ impl Capture {
 
     pub(super) fn save(mut self) -> io::Result<()> {
         let trace = self.runner.finish(&self.provenance)?;
-        serde_json::to_writer(&mut self.output, &trace)?;
-        self.output.flush()
+        serde_json::to_writer(&mut self.staging, &trace)?;
+        self.staging.flush()?;
+        self.staging.persist_noclobber(self.output)?;
+        Ok(())
     }
 }
 
@@ -127,14 +152,22 @@ mod tests {
         let output = dir.path().join("observed.json");
         fs::write(&bank, b"fixture bank").unwrap();
         fs::write(&bitstream, b"fixture bitstream").unwrap();
-        let config = serde_json::from_value(serde_json::json!({
-            "bank":[bank], "bitstream":bitstream, "output":output,
-            "revision":"a".repeat(40), "clock_source":"fixture",
-            "plan":{"protocol":"v3", "frame_count":1, "nominal_tick_us":1000,
-                    "reset_before":[], "ticks_per_frame":1}
-        }))
-        .unwrap();
-        let mut capture = Capture::open(config, Some(1), "other.jsonl").unwrap();
+        let config = || {
+            serde_json::from_value(serde_json::json!({
+                "bank":[bank], "bitstream":bitstream, "output":output,
+                "revision":"a".repeat(40), "clock_source":"fixture",
+                "plan":{"protocol":"v3", "frame_count":1, "nominal_tick_us":1000,
+                        "reset_before":[], "ticks_per_frame":1}
+            }))
+            .unwrap()
+        };
+        let log = dir.path().join("other.jsonl");
+        let log = log.to_str().unwrap();
+        assert!(Capture::open(config(), Some(1), output.to_str().unwrap()).is_err());
+        assert!(!output.exists());
+        drop(Capture::open(config(), Some(1), log).unwrap());
+        assert!(!output.exists());
+        let mut capture = Capture::open(config(), Some(1), log).unwrap();
         let mut request = vec![0; 33];
         request[0] = 170;
         capture
@@ -144,7 +177,8 @@ mod tests {
             })
             .unwrap();
         capture.save().unwrap();
-        let observed = silicon_bridge::experiment::replay(File::open(output).unwrap()).unwrap();
+        assert!(Capture::open(config(), Some(1), log).is_err());
+        let observed = silicon_bridge::experiment::replay(fs::File::open(output).unwrap()).unwrap();
         let provenance = &observed["manifest"]["provenance"];
         assert_eq!(
             provenance["bank_sha256"][0],

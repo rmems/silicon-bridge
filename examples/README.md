@@ -109,9 +109,10 @@ uses all 16 `sent` lanes when available. Otherwise it pads `stim` with
 eleven zeros. Set `frame_count` to the total across all passes. For live
 GPU input use `live_telemetry_loop` with the same configuration and a new
 `LIVE_LOG`. It stops after `frame_count` successful exchanges. Both paths
-force full JSONL logging, reserve fresh output files and keep the trace
+force full JSONL logging, require fresh output paths and keep the trace
 in memory until complete. A failed exchange ends capture without retry.
-An interrupted experiment can leave an empty trace and a partial log.
+An interrupted experiment can leave a partial log. Only a completed trace
+is published at the requested path.
 
 ### Interpret the trace
 
