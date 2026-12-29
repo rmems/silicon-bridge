@@ -80,7 +80,7 @@ serialport = { version = "4.3", optional = true }
 # RUSTSEC-2026-0719: published nir-rs 0.4.5 requires hdf5-metno 0.14.x.
 # Do not let packaging fall back to it. Restore a registry pin after
 # Limen-Neural/nir-rs#83 ships in a release.
-nir-rs = { git = "https://github.com/Limen-Neural/nir-rs", rev = "3d8781d2c96eedff4ae5f35ce4c174a1d8a4b913", optional = true, default-features = false }
+nir-rs = { git = "https://github.com/Limen-Neural/nir-rs", rev = "e84e03362992089527d15a515bb0bcd7a5061453", optional = true, default-features = false }
 
 [features]
 default = []
