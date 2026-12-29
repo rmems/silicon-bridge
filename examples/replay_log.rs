@@ -45,6 +45,19 @@
 //! state — the stimulus may have been applied and a late reply could be
 //! mis-paired with the next sample. The output log still records an
 //! `exchange_error` event for the failed tick before exiting.
+//!
+//! Set DUMP_FULL=1 for every response, or also set DUMP_FULL_INTERVAL=N
+//! to capture ticks divisible by positive N (default 1). Each session has
+//! a unique ID. Full rows include sent (16 wire-quantized lanes) and resp
+//! with potentials, spikes (booleans in neuron order, index 0 = bit 0) and
+//! switches (bit 14 is SW14, the STDP enable). Silent responses count.
+//! A tick is a host attempt. Multiple fabric ticks can elapse between
+//! replies. Errors are event rows without a response.
+
+#[cfg(feature = "uart")]
+mod response_log;
+#[cfg(feature = "uart")]
+use response_log::{Capture, as_sent, write_event, write_sample};
 
 #[cfg(not(feature = "uart"))]
 fn main() {
@@ -149,12 +162,6 @@ fn is_event_line(line: &str) -> bool {
     find_key(line, "\"event\":").is_some()
 }
 
-/// Value the FPGA actually receives for `v` after signed Q8.8 encoding.
-#[cfg(feature = "uart")]
-fn as_sent(v: f32) -> f32 {
-    silicon_bridge::q88_signed_to_f32(silicon_bridge::encode_q88_signed(v))
-}
-
 /// Format one replay output record: the live-loop sample fields plus
 /// `pass`, with `stim` written at full precision so a replay log
 /// re-parses to the exact wire values. `gain` is `null` for legacy
@@ -202,6 +209,13 @@ fn run() -> i32 {
     use std::io::{BufRead, Write};
     use std::time::{Duration, Instant};
 
+    let capture = match Capture::from_env() {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("==> {error}");
+            return 2;
+        }
+    };
     let port = std::env::args()
         .nth(1)
         .filter(|p| !p.trim().is_empty())
@@ -363,19 +377,7 @@ fn run() -> i32 {
             match bridge.exchange(&layout, &stimuli) {
                 Ok(resp) => {
                     delivered += 1;
-                    let n_spikes = resp.spikes.iter().filter(|b| **b).count();
-                    let pot_min = resp
-                        .potentials
-                        .iter()
-                        .cloned()
-                        .reduce(f32::min)
-                        .unwrap_or(0.0);
-                    let pot_max = resp
-                        .potentials
-                        .iter()
-                        .cloned()
-                        .reduce(f32::max)
-                        .unwrap_or(0.0);
+                    let (n_spikes, pot_min, pot_max) = response_log::summary(&resp);
                     let line = replay_line(
                         tick,
                         pass,
@@ -385,7 +387,9 @@ fn run() -> i32 {
                         pot_min,
                         pot_max,
                     );
-                    if let Err(e) = writeln!(log, "{line}") {
+                    if let Err(e) =
+                        write_sample(&mut log, capture.as_ref(), tick, &line, &stimuli, &resp)
+                    {
                         eprintln!("==> log write failed at tick {tick}: {e}");
                         return 1;
                     }
@@ -395,9 +399,12 @@ fn run() -> i32 {
                 }
                 Err(e) => {
                     eprintln!("==> exchange failed at tick {tick}: {e}");
-                    if let Err(we) = writeln!(
-                        log,
-                        "{{\"tick\":{tick},\"pass\":{pass},\"event\":\"exchange_error\"}}"
+                    if let Err(we) = write_event(
+                        &mut log,
+                        capture.as_ref(),
+                        tick,
+                        Some(pass),
+                        "exchange_error",
                     ) {
                         eprintln!("==> log write failed at tick {tick}: {we}");
                         return 1;
@@ -443,6 +450,32 @@ fn run() -> i32 {
 #[cfg(all(test, feature = "uart"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_replay_rows_round_trip_without_replaying_error_events() {
+        let capture = Capture::new(Some("1")).unwrap();
+        let response = silicon_bridge::decode_response(
+            &silicon_bridge::DenseQ88Layout::silicon_bridge_v3(),
+            &[0; 36],
+        )
+        .unwrap();
+        let mut stimuli = [0.; 16];
+        stimuli[4] = -1.0 / 256.0;
+        let line = replay_line(7, 2, &stimuli, None, 0, 0., 0.);
+        let mut log = Vec::new();
+        write_sample(&mut log, Some(&capture), 7, &line, &stimuli, &response).unwrap();
+        write_event(&mut log, Some(&capture), 8, Some(2), "exchange_error").unwrap();
+        let mut rows = std::str::from_utf8(&log).unwrap().lines();
+        let sample = rows.next().unwrap();
+        assert_eq!(parse_stim_line(sample).unwrap().stim, stimuli[..5]);
+        let row: serde_json::Value = serde_json::from_str(sample).unwrap();
+        assert_eq!(row["pass"], 2);
+        assert_eq!(row["tick"], 7);
+        assert_eq!(row["sent"][4], -1.0 / 256.0);
+        assert_eq!(row["resp"]["potentials"].as_array().unwrap().len(), 16);
+        assert!(is_event_line(rows.next().unwrap()));
+        assert!(rows.next().is_none());
+    }
 
     #[test]
     fn parses_live_loop_sample_line() {
