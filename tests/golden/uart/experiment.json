@@ -1,0 +1,26 @@
+{"manifest": {
+  "schema": "silicon-bridge/experiment-v1",
+  "plan": {
+    "protocol": "v3",
+    "frame_count": 2,
+    "nominal_tick_us": 1000,
+    "reset_before": [
+      0
+    ],
+    "ticks_per_frame": 1
+  },
+  "provenance": {
+    "evidence": "synthetic legacy_v3 golden plus silence",
+    "clock_source": "fixture",
+    "revision": "43860ef2dd7ed510788d715534beb86cca37c0a5",
+    "bank_sha256": [
+      "001794b3d3cdd97012ef80c1e46ea9f688286ece5e89ed910c5ff003ec24110b"
+    ],
+    "bitstream_sha256": "67a24ff58d1564f4c2a90cd474390b5125662ef192f373dfe447db53b045341f"
+  },
+  "input_sha256": "a892653f2db5f056ff53b4e5bec2ad1ec3af9b1e800a1aabcc597a7351b1437c"
+},
+"steps": [
+{"exchange_index": 0, "host_elapsed_us": 100, "consumed_tick": 1, "request": [170, 0, 0, 0, 128, 1, 0, 255, 0, 0, 64, 255, 128, 2, 0, 254, 0, 10, 0, 246, 0, 127, 253, 128, 3, 128, 3, 127, 253, 0, 1, 255, 255], "response": [255, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 1, 0, 165]},
+{"exchange_index": 1, "host_elapsed_us": 9300, "consumed_tick": 2, "request": [170, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "response": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+]}

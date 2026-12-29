@@ -11,6 +11,14 @@ explicitly authorized that exact version.
 
 ## 1. Choose the version from registry state
 
+**Packaging blocked pending a patched NIR release.** Replace the temporary
+Git revision from [nir-rs #83](https://github.com/Limen-Neural/nir-rs/pull/83)
+with a published version requiring `hdf5-metno >= 0.15.5`. Remove the
+temporary `allow-git` entry in `deny.toml` at the same time. Run
+`cargo deny check advisories` and the packaged consumer smoke test before
+release. The published `nir-rs` 0.4.5 requirement excludes the fix for
+[RUSTSEC-2026-0719](https://rustsec.org/advisories/RUSTSEC-2026-0719.html).
+
 1. Fetch `https://crates.io/api/v1/crates/silicon-bridge`.
 2. **404** means nothing is published. Do not treat the README crates.io
    badge, a `version` in `Cargo.toml`, or docs.rs links as proof of a live
@@ -54,8 +62,7 @@ that host proof.
   floor. CI enforces it with a dedicated **1.88.0** job (`cargo check
   --all-targets`, `cargo test`, and `--features uart` with `libudev-dev` on
   Linux).
-- **NIR floor:** `nir` / `nir-io` pin `nir-rs = 0.4.5`, which declares
-  `rust-version = "1.98.1"`. CI enforces that with a **1.98.1** `msrv-nir`
+- **NIR floor:** CI checks the supported Rust floor with a **1.98.1** `msrv-nir`
   job (`--features nir`). `nir-io` needs native libhdf5 and runs on the
   1.99.0 dev lane.
 - **Dev toolchain:** CI's non-MSRV jobs pin Rust **1.99.0** via

@@ -49,6 +49,8 @@
 //! after an exchange failure because a late reply could be misattributed.
 
 #[cfg(feature = "uart")]
+mod experiment_io;
+#[cfg(feature = "uart")]
 mod response_log;
 #[cfg(feature = "uart")]
 use response_log::{Capture, as_sent, write_event, write_sample};
@@ -244,6 +246,13 @@ fn run() -> i32 {
 
     eprintln!("==> live telemetry loop: port={port} baud={baud} tick={tick_ms}ms log={log_path}");
 
+    let mut experiment = match experiment_io::Capture::from_env(None, &log_path) {
+        Ok(capture) => capture,
+        Err(e) => {
+            eprintln!("==> invalid experiment: {e}");
+            return 2;
+        }
+    };
     let mut bridge = match FpgaBridge::builder(&port).baud_rate(baud).open() {
         Ok(b) => b,
         Err(e) => {
@@ -258,6 +267,7 @@ fn run() -> i32 {
 
     let mut log = match std::fs::OpenOptions::new()
         .create(true)
+        .create_new(experiment.is_some())
         .append(true)
         .open(&log_path)
     {
@@ -298,10 +308,17 @@ fn run() -> i32 {
         let norm = normalize(fields);
         // Rotate on delivered samples, not ticks, so failed polls or exchanges
         // never skip a lane.
-        let stimuli = live_stimuli(sent, &norm, stimulus_gain, layout.input_channels());
+        let mut stimuli = live_stimuli(sent, &norm, stimulus_gain, layout.input_channels());
 
-        match bridge.exchange(&layout, &stimuli) {
-            Ok(resp) => {
+        match bridge.exchange_captured(&layout, &stimuli) {
+            Ok((frames, resp)) => {
+                if let Some(run) = &mut experiment
+                    && let Err(e) = run.record(frames)
+                {
+                    eprintln!("==> experiment failed at tick {tick}: {e}");
+                    return 1;
+                }
+                stimuli.iter_mut().for_each(|v| *v = as_sent(*v));
                 sent += 1;
                 errors = 0;
                 let (n_spikes, pot_min, pot_max) = response_log::summary(&resp);
@@ -335,7 +352,7 @@ fn run() -> i32 {
                 }
                 // V3 replies have no request ID. A late reply after a failed
                 // exchange could be attributed to the wrong captured tick.
-                if capture.is_some() {
+                if capture.is_some() || experiment.is_some() {
                     eprintln!(
                         "==> ending full capture at tick {tick}: reply alignment is uncertain"
                     );
@@ -358,6 +375,13 @@ fn run() -> i32 {
             return 1;
         }
 
+        if experiment.as_ref().is_some_and(|run| run.runner.complete()) {
+            if let Err(e) = experiment.take().unwrap().save() {
+                eprintln!("==> experiment write failed: {e}");
+                return 1;
+            }
+            return 0;
+        }
         let elapsed = start.elapsed();
         if elapsed < Duration::from_millis(tick_ms) {
             std::thread::sleep(Duration::from_millis(tick_ms) - elapsed);
@@ -380,7 +404,8 @@ mod tests {
             &frame,
         )
         .unwrap();
-        let stimuli = live_stimuli(0, &[1.0; 5], 1000.0, 16);
+        let mut stimuli = live_stimuli(0, &[1.0; 5], 1000.0, 16);
+        stimuli.iter_mut().for_each(|v| *v = as_sent(*v));
         let (count, min, max) = response_log::summary(&response);
         let line = sample_line(1, &[0.; 5], &stimuli, 1000.0, count, min, max);
         let capture = Capture::new(None).unwrap();

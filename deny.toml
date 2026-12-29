@@ -41,3 +41,6 @@ multiple-versions = "warn"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Temporary source for RUSTSEC-2026-0719 until nir-rs #83 is released.
+allow-git = ["https://github.com/Limen-Neural/nir-rs"]
+required-git-spec = "rev"

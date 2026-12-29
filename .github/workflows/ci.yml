@@ -15,8 +15,7 @@ permissions:
 jobs:
   # Pins the toolchain to `[package].rust-version` so the advertised floor cannot
   # drift silently. UART (`--features uart`) is included with libudev on Linux.
-  # `--features nir` is on the separate `msrv-nir` job: `nir-rs` 0.4.5 declares
-  # rust-version 1.98.1 (see README / release-readiness).
+  # `--features nir` is on the separate `msrv-nir` job.
   msrv:
     name: msrv (1.88.0, ubuntu-latest)
     runs-on: ubuntu-latest
@@ -65,8 +64,8 @@ jobs:
       - name: Test (uart feature)
         run: cargo test --features uart
 
-  # `nir` pins `nir-rs = 0.4.5`, whose `rust-version` is 1.98.1. Enforce that
-  # floor here; `nir-io` links native HDF5 and stays on the stable `uart` job.
+  # Keep testing the supported NIR floor independently of the dependency pin.
+  # `nir-io` links native HDF5 and stays on the stable `uart` job.
   msrv-nir:
     name: msrv-nir (1.98.1, ubuntu-latest)
     runs-on: ubuntu-latest
@@ -78,7 +77,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.98.1 (nir-rs MSRV)
+      - name: Install Rust 1.98.1 (NIR feature MSRV)
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.98.1

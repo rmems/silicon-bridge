@@ -22,9 +22,8 @@ Dual-licensed under the [MIT](LICENSE-MIT) license or the
   `rust-toolchain.toml` (local `cargo` commands pick it up automatically).
   That lane is not a second MSRV pin; the `msrv` and `msrv-nir` jobs override
   it with `RUSTUP_TOOLCHAIN`.
-- The optional `nir` feature pins `nir-rs = 0.4.5`, which declares
-  `rust-version = "1.98.1"`. The `msrv-nir (1.98.1, ubuntu-latest)` job
-  checks and tests `--features nir` on that floor. Do not use newer std or
+- The `msrv-nir (1.98.1, ubuntu-latest)` job
+  checks and tests `--features nir` on Rust 1.98.1. Do not use newer std or
   language APIs in `nir`-gated code than 1.98.1 allows, or newer than 1.88.0
   anywhere else.
 
