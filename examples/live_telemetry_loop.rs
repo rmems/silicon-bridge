@@ -45,7 +45,8 @@
 //! with potentials, spikes (booleans in neuron order, index 0 = bit 0) and
 //! switches (bit 14 is SW14, the STDP enable). Silent responses count.
 //! A tick is a host attempt. Multiple fabric ticks can elapse between
-//! replies. Errors are event rows without a response.
+//! replies. Errors are event rows without a response. Full capture ends
+//! after an exchange failure because a late reply could be misattributed.
 
 #[cfg(feature = "uart")]
 mod response_log;
@@ -330,6 +331,14 @@ fn run() -> i32 {
                     write_event(&mut log, capture.as_ref(), tick, None, "exchange_error")
                 {
                     eprintln!("==> event log failed at tick {tick}: {error}");
+                    return 1;
+                }
+                // V3 replies have no request ID. A late reply after a failed
+                // exchange could be attributed to the wrong captured tick.
+                if capture.is_some() {
+                    eprintln!(
+                        "==> ending full capture at tick {tick}: reply alignment is uncertain"
+                    );
                     return 1;
                 }
                 if bridge.needs_recovery()

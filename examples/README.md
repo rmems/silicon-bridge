@@ -45,6 +45,7 @@ Each invocation gets a `session` ID. Replay records the one-based `pass`
 and keeps counting host ticks across passes. With `DUMP_FULL_INTERVAL=10`,
 ticks 10, 20, … include the full response when successful. Other successes
 retain the summary and session ID. A failed tick emits `poll_fail` or
-`exchange_error` without a response. The board can advance several fabric
+`exchange_error` without a response. Full capture ends after an exchange failure because
+SiliconBridge v3 replies have no request ID. The board can advance several fabric
 ticks between replies. Capture uses the existing exchange and adds no UART
 traffic. Leave `DUMP_FULL` unset for the original compact output.
