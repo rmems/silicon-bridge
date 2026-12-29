@@ -29,3 +29,23 @@ limited to `uart_host_smoke`, `live_telemetry_loop`, `replay_log`, and the
 maintainer smoke script documented in the README feature matrix.
 The `ping()` method sends a real 16-channel stimulus and is not part of
 these examples.
+
+## Capture every live or replay response
+
+Set `DUMP_FULL=1` for either UART example. Each successful host tick adds
+`sent` (all 16 signed Q8.8 lane values), `resp.potentials`, `resp.spikes`
+and `resp.switches` to the existing JSONL row. The lane values and potentials
+are scaled JSON numbers. Wire word `0x0100` appears as `1.0`. The five-value `stim` array
+remains the replay input. Count the true bits in `resp.spikes` to recover
+the top-level `spikes` count. Index 0 corresponds to neuron 0. A silent
+response has 16 false bits. Check `resp.switches & 0x4000` on each response
+to see whether SW14 enabled learning at that observation.
+
+Each invocation gets a `session` ID. Replay records the one-based `pass`
+and keeps counting host ticks across passes. With `DUMP_FULL_INTERVAL=10`,
+ticks 10, 20, … include the full response when successful. Other successes
+retain the summary and session ID. A failed tick emits `poll_fail` or
+`exchange_error` without a response. Full capture ends after an exchange failure because
+SiliconBridge v3 replies have no request ID. The board can advance several fabric
+ticks between replies. Capture uses the existing exchange and adds no UART
+traffic. Leave `DUMP_FULL` unset for the original compact output.

@@ -90,6 +90,7 @@ nir = ["dep:nir-rs"]
 nir-io = ["nir", "nir-rs/hdf5"]
 
 [dev-dependencies]
+getrandom = "0.4"
 tempfile = "3.10"
 proptest = "1.7"
 

@@ -38,6 +38,20 @@
 //! the active lane; it does not change on-chip membrane drive, it only
 //! affects the logged value. The active lane is floored at one Q8.8 step, so
 //! any positive gain still produces an event.
+//!
+//! Set DUMP_FULL=1 for every response, or also set DUMP_FULL_INTERVAL=N
+//! to capture ticks divisible by positive N (default 1). Each session has
+//! a unique ID. Full rows include sent (16 wire-quantized lanes) and resp
+//! with potentials, spikes (booleans in neuron order, index 0 = bit 0) and
+//! switches (bit 14 is SW14, the STDP enable). Silent responses count.
+//! A tick is a host attempt. Multiple fabric ticks can elapse between
+//! replies. Errors are event rows without a response. Full capture ends
+//! after an exchange failure because a late reply could be misattributed.
+
+#[cfg(feature = "uart")]
+mod response_log;
+#[cfg(feature = "uart")]
+use response_log::{Capture, as_sent, write_event, write_sample};
 
 #[cfg(not(feature = "uart"))]
 fn main() {
@@ -129,12 +143,6 @@ fn live_stimuli(seq: u64, norm: &[f32; 5], gain: f32, channels: usize) -> Vec<f3
     stimuli
 }
 
-/// Value the FPGA actually receives for `v` after signed Q8.8 encoding.
-#[cfg(feature = "uart")]
-fn as_sent(v: f32) -> f32 {
-    silicon_bridge::q88_signed_to_f32(silicon_bridge::encode_q88_signed(v))
-}
-
 /// Format one JSONL sample record: the raw poll in physical units
 /// (`raw`, in `LIVE_RANGES` order), the Q8.8 values actually sent on
 /// lanes 0-4, the applied `gain`, and the spike/potential summary.
@@ -191,6 +199,13 @@ fn run() -> i32 {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
+    let capture = match Capture::from_env() {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("==> {error}");
+            return 2;
+        }
+    };
     let port = std::env::args()
         .nth(1)
         .filter(|p| !p.trim().is_empty())
@@ -265,8 +280,10 @@ fn run() -> i32 {
         let Some(fields) = poll_gpu() else {
             poll_errors += 1;
             eprintln!("==> GPU poll failed at tick {tick} (poll_errors={poll_errors})");
-            let _ = writeln!(log, "{{\"tick\":{tick},\"event\":\"poll_fail\"}}");
-            let _ = log.flush();
+            if let Err(error) = write_event(&mut log, capture.as_ref(), tick, None, "poll_fail") {
+                eprintln!("==> event log failed at tick {tick}: {error}");
+                return 1;
+            }
             if poll_errors > 50 {
                 eprintln!("==> too many poll failures, giving up");
                 return 1;
@@ -287,19 +304,7 @@ fn run() -> i32 {
             Ok(resp) => {
                 sent += 1;
                 errors = 0;
-                let n_spikes = resp.spikes.iter().filter(|b| **b).count();
-                let pot_min = resp
-                    .potentials
-                    .iter()
-                    .cloned()
-                    .reduce(f32::min)
-                    .unwrap_or(0.0);
-                let pot_max = resp
-                    .potentials
-                    .iter()
-                    .cloned()
-                    .reduce(f32::max)
-                    .unwrap_or(0.0);
+                let (n_spikes, pot_min, pot_max) = response_log::summary(&resp);
                 let line = sample_line(
                     tick,
                     &fields,
@@ -309,7 +314,9 @@ fn run() -> i32 {
                     pot_min,
                     pot_max,
                 );
-                if let Err(e) = writeln!(log, "{line}") {
+                if let Err(e) =
+                    write_sample(&mut log, capture.as_ref(), tick, &line, &stimuli, &resp)
+                {
                     eprintln!("==> log write failed at tick {tick}: {e}");
                     return 1;
                 }
@@ -320,7 +327,20 @@ fn run() -> i32 {
             Err(e) => {
                 errors += 1;
                 eprintln!("==> exchange failed at tick {tick}: {e} (errors={errors})");
-                let _ = writeln!(log, "{{\"tick\":{tick},\"event\":\"exchange_error\"}}");
+                if let Err(error) =
+                    write_event(&mut log, capture.as_ref(), tick, None, "exchange_error")
+                {
+                    eprintln!("==> event log failed at tick {tick}: {error}");
+                    return 1;
+                }
+                // V3 replies have no request ID. A late reply after a failed
+                // exchange could be attributed to the wrong captured tick.
+                if capture.is_some() {
+                    eprintln!(
+                        "==> ending full capture at tick {tick}: reply alignment is uncertain"
+                    );
+                    return 1;
+                }
                 if bridge.needs_recovery()
                     && let Err(re) = bridge.recover()
                 {
@@ -348,6 +368,48 @@ fn run() -> i32 {
 #[cfg(all(test, feature = "uart"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_response_preserves_wire_order_and_exact_sent_lanes() {
+        let mut frame = [0_u8; 36];
+        frame[..2].copy_from_slice(&(-257_i16).to_be_bytes());
+        frame[30..32].copy_from_slice(&32767_i16.to_be_bytes());
+        frame[32..].copy_from_slice(&[0x81, 0x02, 0x40, 0x05]);
+        let response = silicon_bridge::decode_response(
+            &silicon_bridge::DenseQ88Layout::silicon_bridge_v3(),
+            &frame,
+        )
+        .unwrap();
+        let stimuli = live_stimuli(0, &[1.0; 5], 1000.0, 16);
+        let (count, min, max) = response_log::summary(&response);
+        let line = sample_line(1, &[0.; 5], &stimuli, 1000.0, count, min, max);
+        let capture = Capture::new(None).unwrap();
+        let mut log = Vec::new();
+        write_sample(&mut log, Some(&capture), 1, &line, &stimuli, &response).unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&log).unwrap();
+        let bits = row["resp"]["spikes"].as_array().unwrap();
+        assert_eq!(bits.len(), 16);
+        let active: Vec<_> = bits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, bit)| bit.as_bool().unwrap().then_some(i))
+            .collect();
+        assert_eq!(active, [1, 8, 15]);
+        assert_eq!(row["spikes"], active.len());
+        assert_eq!(row["resp"]["switches"], 0x4005);
+        assert_eq!(row["sent"].as_array().unwrap().len(), 16);
+        assert_eq!(row["sent"][0].as_f64(), Some(32765.0 / 256.0));
+        assert_eq!(
+            row["resp"]["potentials"][15].as_f64(),
+            Some(32767.0 / 256.0)
+        );
+        let decoded: silicon_bridge::StimulusResponse =
+            serde_json::from_value(row["resp"].clone()).unwrap();
+        assert_eq!(decoded, response);
+        log.clear();
+        write_sample(&mut log, None, 1, &line, &stimuli, &response).unwrap();
+        assert_eq!(log, format!("{line}\n").as_bytes());
+    }
 
     #[test]
     fn parse_gpu_row_happy_path() {
