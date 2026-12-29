@@ -75,11 +75,22 @@ pub(super) fn write_sample(
     let prefix = line.strip_suffix('}').expect("sample object");
     write!(log, "{prefix},\"session\":\"{}\"", capture.session)?;
     if tick.is_multiple_of(capture.interval.get()) {
-        let sent: Vec<_> = stimuli.iter().copied().map(as_sent).collect();
+        let sent: Vec<_> = stimuli
+            .iter()
+            .map(|&value| f64::from(as_sent(value)))
+            .collect();
+        let potentials: Vec<_> = response.potentials.iter().copied().map(f64::from).collect();
         write!(log, ",\"sent\":")?;
         serde_json::to_writer(&mut *log, &sent)?;
         write!(log, ",\"resp\":")?;
-        serde_json::to_writer(&mut *log, response)?;
+        serde_json::to_writer(
+            &mut *log,
+            &serde_json::json!({
+                "potentials": potentials,
+                "spikes": response.spikes,
+                "switches": response.switches,
+            }),
+        )?;
     }
     writeln!(log, "}}")
 }
@@ -123,7 +134,15 @@ mod tests {
         )
         .unwrap();
         write_event(&mut log, Some(&capture), 2, None, "poll_fail").unwrap();
-        write_event(&mut log, Some(&capture), 3, Some(2), "exchange_error").unwrap();
+        write_sample(
+            &mut log,
+            Some(&capture),
+            3,
+            r#"{"tick":3,"spikes":0}"#,
+            &[0.; 16],
+            &response,
+        )
+        .unwrap();
         write_sample(
             &mut log,
             Some(&capture),
@@ -133,20 +152,21 @@ mod tests {
             &response,
         )
         .unwrap();
+        write_event(&mut log, Some(&capture), 5, Some(2), "exchange_error").unwrap();
         let rows: Vec<serde_json::Value> = std::str::from_utf8(&log)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         for (index, row) in rows.iter().enumerate() {
             assert_eq!(row["tick"], index + 1);
             assert_eq!(row["session"], capture.session);
             assert_eq!(row.get("resp").is_some(), index == 3);
         }
         assert_eq!(rows[1]["event"], "poll_fail");
-        assert_eq!(rows[2]["event"], "exchange_error");
-        assert_eq!(rows[2]["pass"], 2);
+        assert_eq!(rows[4]["event"], "exchange_error");
+        assert_eq!(rows[4]["pass"], 2);
         assert_eq!(
             rows[3]["resp"]["spikes"],
             serde_json::to_value([false; 16]).unwrap()

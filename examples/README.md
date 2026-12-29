@@ -34,7 +34,8 @@ these examples.
 
 Set `DUMP_FULL=1` for either UART example. Each successful host tick adds
 `sent` (all 16 signed Q8.8 lane values), `resp.potentials`, `resp.spikes`
-and `resp.switches` to the existing JSONL row. The five-value `stim` array
+and `resp.switches` to the existing JSONL row. The lane values and potentials
+are scaled JSON numbers. Wire word `0x0100` appears as `1.0`. The five-value `stim` array
 remains the replay input. Count the true bits in `resp.spikes` to recover
 the top-level `spikes` count. Index 0 corresponds to neuron 0. A silent
 response has 16 false bits. Check `resp.switches & 0x4000` on each response

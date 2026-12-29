@@ -203,10 +203,37 @@ fn resolved_path(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Read replay samples and count skipped gaps before opening the serial port.
+#[cfg(feature = "uart")]
+fn load_samples(
+    input: impl std::io::BufRead,
+    input_path: &str,
+) -> Result<(Vec<ReplaySample>, u64), String> {
+    let mut samples: Vec<ReplaySample> = Vec::new();
+    let mut skipped: u64 = 0;
+    for (idx, line) in input.lines().enumerate() {
+        let lineno = idx + 1;
+        let l = line.map_err(|e| format!("read error in {input_path}:{lineno}: {e}"))?;
+        if l.trim().is_empty() || is_event_line(&l) {
+            skipped += 1;
+            continue;
+        }
+        match parse_stim_line(&l) {
+            Some(s) => samples.push(s),
+            None => {
+                return Err(format!(
+                    "malformed sample line in {input_path}:{lineno}: {l}"
+                ));
+            }
+        }
+    }
+    Ok((samples, skipped))
+}
+
 #[cfg(feature = "uart")]
 fn run() -> i32 {
     use silicon_bridge::{DenseQ88Layout, FpgaBridge};
-    use std::io::{BufRead, Write};
+    use std::io::Write;
     use std::time::{Duration, Instant};
 
     let capture = match Capture::from_env() {
@@ -290,29 +317,13 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let mut samples: Vec<ReplaySample> = Vec::new();
-    let mut skipped: u64 = 0;
-    for (idx, line) in input.lines().enumerate() {
-        let lineno = idx + 1;
-        let l = match line {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("==> read error in {input_path}:{lineno}: {e}");
-                return 1;
-            }
-        };
-        if l.trim().is_empty() || is_event_line(&l) {
-            skipped += 1;
-            continue;
+    let (samples, skipped) = match load_samples(input, &input_path) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("==> {error}");
+            return 1;
         }
-        match parse_stim_line(&l) {
-            Some(s) => samples.push(s),
-            None => {
-                eprintln!("==> malformed sample line in {input_path}:{lineno}: {l}");
-                return 1;
-            }
-        }
-    }
+    };
     if samples.is_empty() {
         eprintln!("==> no stimulus samples found in {input_path}");
         return 1;
@@ -475,6 +486,10 @@ mod tests {
         assert_eq!(row["resp"]["potentials"].as_array().unwrap().len(), 16);
         assert!(is_event_line(rows.next().unwrap()));
         assert!(rows.next().is_none());
+        let (samples, skipped) = load_samples(log.as_slice(), "synthetic.jsonl").unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].stim, stimuli[..5]);
+        assert_eq!(skipped, 1);
     }
 
     #[test]

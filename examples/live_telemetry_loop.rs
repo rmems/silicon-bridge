@@ -371,9 +371,9 @@ mod tests {
             &frame,
         )
         .unwrap();
-        let stimuli = live_stimuli(0, &[0.333; 5], 2.5, 16);
+        let stimuli = live_stimuli(0, &[1.0; 5], 1000.0, 16);
         let (count, min, max) = response_log::summary(&response);
-        let line = sample_line(1, &[0.; 5], &stimuli, 2.5, count, min, max);
+        let line = sample_line(1, &[0.; 5], &stimuli, 1000.0, count, min, max);
         let capture = Capture::new(None).unwrap();
         let mut log = Vec::new();
         write_sample(&mut log, Some(&capture), 1, &line, &stimuli, &response).unwrap();
@@ -389,7 +389,11 @@ mod tests {
         assert_eq!(row["spikes"], active.len());
         assert_eq!(row["resp"]["switches"], 0x4005);
         assert_eq!(row["sent"].as_array().unwrap().len(), 16);
-        assert_eq!(row["sent"][0], 213.0 / 256.0);
+        assert_eq!(row["sent"][0].as_f64(), Some(32765.0 / 256.0));
+        assert_eq!(
+            row["resp"]["potentials"][15].as_f64(),
+            Some(32767.0 / 256.0)
+        );
         let decoded: silicon_bridge::StimulusResponse =
             serde_json::from_value(row["resp"].clone()).unwrap();
         assert_eq!(decoded, response);
