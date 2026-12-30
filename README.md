@@ -490,8 +490,8 @@ registry proof. CI matrix remains
 `FpgaMetrics` parses **WNS** (worst negative slack) and **TNS** (total
 negative slack) from a Vivado timing summary report, and **LUT utilization**
 from `report_utilization` output, so CI can gate on timing and resource usage.
-`parse_from_report` / `load_from_path` require a parsable WNS; TNS and LUT
-utilization degrade to `0.0` when those columns or reports are absent.
+`parse_from_report` and `load_from_path` require a finite WNS. Loaded metrics
+use `0.0` for missing or invalid TNS and for unavailable LUT utilization.
 
 ```rust
 use silicon_bridge::FpgaMetrics;
@@ -510,7 +510,8 @@ WNS is required. Optional fields (a gate must treat `0.0` as "not reported",
 not as "clean"):
 
 - **TNS** — `tns_ns` is filled from the `TNS(ns)` column of the same data
-  row as WNS, or `0.0` when that column is absent
+  row as WNS when it contains a finite value. Use `parse_tns_from_report`
+  to distinguish a measured zero (`Some(0.0)`) from unavailable TNS (`None`).
 - **LUT utilization** — `lut_utilization` is read from a
   `report_utilization` table (`load_from_reports` / a concatenated report),
   or left at `0.0`
