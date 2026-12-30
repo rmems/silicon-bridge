@@ -7,8 +7,8 @@
 //! `*_utilization_placed.rpt`) for CI gating.
 //!
 //! Timing metrics are required — a report without a parsable `WNS(ns)` row
-//! yields `None`. TNS and LUT utilization are optional: when a report omits
-//! them the corresponding field stays at `0.0` instead of failing the parse.
+//! yields `None`, as does a non-finite WNS. TNS and LUT utilization are
+//! optional. Missing values and non-finite TNS fall back to `0.0` in loaded metrics.
 //!
 //! Extracted from Eagle-Lander's SpikingInferenceEngine (engine.rs).
 
@@ -29,7 +29,7 @@ pub struct FpgaMetrics {
     /// Negative value = timing violation. Positive = margin.
     pub wns_ns: f32,
     /// Total Negative Slack in nanoseconds, summed over all failing endpoints.
-    /// `0.0` when timing is met — and also when the report has no TNS column.
+    /// `0.0` when timing is met — and also when the report has no usable TNS.
     ///
     /// `#[serde(default)]` so metrics serialized before this field existed
     /// still deserialize.
@@ -54,7 +54,7 @@ impl FpgaMetrics {
     /// Looks for the `WNS(ns)` column header row and extracts the first value
     /// of the data row beneath it, skipping blank lines and the rule of dashes
     /// Vivado prints under the headers.
-    /// Returns `None` if the file format is not recognized.
+    /// Returns `None` if the report has no finite WNS.
     ///
     /// ```
     /// use silicon_bridge::FpgaMetrics;
@@ -68,7 +68,7 @@ impl FpgaMetrics {
     /// ```
     pub fn parse_from_report(report_text: &str) -> Option<f32> {
         let (_header, data_row) = timing_summary_rows(report_text)?;
-        data_row.split_whitespace().next()?.parse::<f32>().ok()
+        parse_finite_slack(data_row.split_whitespace().next()?)
     }
 
     /// Parse the TNS from a Vivado timing summary report text.
@@ -77,8 +77,7 @@ impl FpgaMetrics {
     /// (`WNS(ns)  TNS(ns)  ...`), read only after confirming the second header
     /// column really is `TNS(ns)` — a report whose second column is something
     /// else (`WHS(ns)`, an endpoint count) yields `None` rather than a
-    /// fabricated value. Returns `None` when the report has no such column,
-    /// which callers should treat as "not reported" rather than as a failure.
+    /// fabricated value. Missing, unparseable, or non-finite TNS yields `None`.
     ///
     /// ```
     /// use silicon_bridge::FpgaMetrics;
@@ -97,7 +96,7 @@ impl FpgaMetrics {
         if header.split_whitespace().nth(1)? != "TNS(ns)" {
             return None;
         }
-        data_row.split_whitespace().nth(1)?.parse::<f32>().ok()
+        parse_finite_slack(data_row.split_whitespace().nth(1)?)
     }
 
     /// Parse LUT utilization (0.0–1.0) from a Vivado **utilization** report.
@@ -183,8 +182,8 @@ impl FpgaMetrics {
 
     /// Load metrics from a custom timing summary report path.
     ///
-    /// WNS is required; TNS falls back to `0.0` when the report has no TNS
-    /// column. LUT utilization is read from this same file only if it also
+    /// Finite WNS is required. TNS falls back to `0.0` when the report has
+    /// no finite TNS. LUT utilization is read from this same file only if it also
     /// contains a `report_utilization` table (concatenated reports) — use
     /// [`FpgaMetrics::load_from_reports`] to read it from its own file.
     pub fn load_from_path(report_path: impl AsRef<Path>) -> Option<Self> {
@@ -207,7 +206,7 @@ impl FpgaMetrics {
     }
 
     /// Build metrics from already-loaded report texts, degrading gracefully
-    /// when the optional TNS column or LUT row is absent.
+    /// when finite TNS or LUT utilization is unavailable.
     fn from_report_texts(timing_text: &str, utilization_text: Option<&str>) -> Option<Self> {
         let wns_ns = Self::parse_from_report(timing_text)?;
         let tns_ns = Self::parse_tns_from_report(timing_text).unwrap_or(0.0);
@@ -265,6 +264,10 @@ fn timing_report_has_failure_markers(timing_text: &str) -> bool {
         let lower = trimmed.to_ascii_lowercase();
         FAILURE_PHRASES.iter().any(|phrase| lower.contains(phrase))
     })
+}
+
+fn parse_finite_slack(token: &str) -> Option<f32> {
+    token.parse::<f32>().ok().filter(|value| value.is_finite())
 }
 
 /// Locate the header and data rows of a Vivado timing summary, both trimmed.
@@ -353,6 +356,41 @@ mod tests {
         let wns =
             FpgaMetrics::parse_from_report(TIMING_SUMMARY_WITH_RULE).expect("WNS row not parsed");
         assert_close(wns, 2.345);
+    }
+
+    #[test]
+    fn timing_slack_requires_finite_measurements() {
+        for (token, expected) in [
+            ("NaN", None),
+            ("+inf", None),
+            ("-inf", None),
+            ("1e100", None),
+            ("-1e100", None),
+            ("0.000", Some(0.0)),
+            ("-0.427", Some(-0.427)),
+        ] {
+            let report = format!(
+                "| Design Timing Summary\nWNS(ns) TNS(ns)\n------- -------\n{token} -1.882\n"
+            );
+            assert_eq!(FpgaMetrics::parse_from_report(&report), expected, "{token}");
+            let file = report_file(&report);
+            let metrics = FpgaMetrics::load_from_path(file.path());
+            assert_eq!(metrics.map(|metrics| metrics.wns_ns), expected, "{token}");
+
+            let report = format!(
+                "| Design Timing Summary\nWNS(ns) TNS(ns)\n------- -------\n-0.125 {token}\n"
+            );
+            assert_eq!(
+                FpgaMetrics::parse_tns_from_report(&report),
+                expected,
+                "{token}"
+            );
+            let file = report_file(&report);
+            let metrics = FpgaMetrics::load_from_path(file.path()).expect("finite WNS");
+            assert!(metrics.synthesis_ok, "{token}");
+            assert_eq!(metrics.wns_ns, -0.125, "{token}");
+            assert_eq!(metrics.tns_ns, expected.unwrap_or(0.0), "{token}");
+        }
     }
 
     #[test]
